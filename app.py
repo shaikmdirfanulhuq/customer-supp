@@ -1,7 +1,11 @@
 """Customer care RAG chatbot. Run with: python -m streamlit run app.py"""
+import os
+
+import pandas as pd
 import streamlit as st
 from dotenv import load_dotenv
 from langchain_chroma import Chroma
+from langchain_core.documents import Document
 from langchain_groq import ChatGroq
 from langchain_huggingface import HuggingFaceEmbeddings
 
@@ -10,13 +14,26 @@ COMPANIES = ["AmazonHelp", "SpotifyCares", "Tesco"]
 
 @st.cache_resource
 def load():
-    """Load the saved index and the LLM once."""
-    load_dotenv(".env", override=True)
+    """Load the index (building it on first run) and the LLM once."""
+    load_dotenv(".env", override=True)  # local runs
+    try:
+        os.environ["GROQ_API_KEY"] = st.secrets["GROQ_API_KEY"]  # Streamlit Cloud
+    except (KeyError, FileNotFoundError):
+        pass
     embeddings = HuggingFaceEmbeddings(
         model_name="BAAI/bge-small-en-v1.5",
         encode_kwargs={"normalize_embeddings": True},
     )
     db = Chroma(persist_directory="chroma_db_v2", embedding_function=embeddings)
+    if not db.get(limit=1)["ids"]:
+        pairs = pd.read_csv("cust.support.csv").fillna("")
+        pairs = pairs[~pairs.answer.str.strip().str.endswith(":")]
+        docs = [
+            Document(page_content=f"{r.context} {r.question}".strip(),
+                     metadata={"company": r.company, "answer": r.answer})
+            for r in pairs.itertuples()
+        ]
+        db.add_documents(docs, ids=[str(i) for i in range(len(docs))])
     return db, ChatGroq(model="openai/gpt-oss-120b", temperature=0)
 
 
